@@ -89,11 +89,63 @@ jobs:
           java-version: "17"
 
       - name: Install
-        run: pip install -e ".[dev,bronze,baseline]"
+        run: pip install -e ".[dev,bronze,baseline,api]"
 
-      - name: Spark and Gold tests
+      - name: Spark, Gold and API-on-PostgreSQL tests
         env:
           GOLD_TEST_PG_DSN: postgresql://sqlagent:sqlagent@localhost:5432/sqlagent_test
+          APP_TEST_PG_URL: postgresql+psycopg2://sqlagent:sqlagent@localhost:5432/sqlagent_test
         run: >-
           pytest -q tests/unit/test_silver_transform.py tests/unit/test_sessions_mining.py
-          tests/unit/test_gold.py
+          tests/unit/test_gold.py tests/integration/test_api_postgres.py
+
+  # Web app: lint, type check and production build. Fails when web/openapi.json is out of
+  # date with the API (regenerate with: make openapi).
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: API spec is up to date
+        working-directory: .
+        run: |
+          pip install -e ".[api]"
+          python scripts/export_openapi.py
+          git diff --exit-code web/openapi.json
+
+      - run: npm ci
+      - run: npm run gen:api && git diff --exit-code src/lib/api-types.ts
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+
+  # The images docker compose builds for the platform, and the compose file itself.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compose file is valid
+        run: |
+          cp .env.example .env
+          sed -i 's/^SILVER_SALT=$/SILVER_SALT=ci/; s/^JWT_SECRET=$/JWT_SECRET=ci/' .env
+          docker compose config -q
+
+      - name: Build API image
+        run: docker build -f Dockerfile.api -t sqlagent-api:ci .
+
+      - name: Build web image
+        run: docker build -t sqlagent-web:ci web

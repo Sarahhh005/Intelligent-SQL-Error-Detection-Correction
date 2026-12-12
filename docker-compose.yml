@@ -1,24 +1,35 @@
 # Whole platform with one command:   docker compose up -d --build
 # Owner: member 2. Other members ask before changing this file.
 #
-# Before the first start: copy .env.example to .env and set SILVER_SALT (required).
+# Before the first start: copy .env.example to .env and set SILVER_SALT and JWT_SECRET (required).
+# Then: make up   (or docker compose up -d --build) and open http://localhost
 #
 # Ports on your laptop:
 #   9092 Kafka        8081 Kafka UI       8001 validator metrics   9308 Kafka exporter
 #   5432 PostgreSQL   9000/9001 MinIO     9090 Prometheus          9091 Pushgateway
-#   3000 Grafana      8000 FastAPI (/docs, /health, /metrics)
+#   80 Web app (http://localhost) and API at /api   3000 Grafana   8000 FastAPI direct (/docs, /health, /metrics)
 #   8080 Airflow (admin / admin by default)   8002 Bronze streaming metrics
 #
 # Inside Docker, services talk to Kafka at kafka:29092. From your laptop, use localhost:9092.
 #
 # Start order (enforced with depends_on + healthchecks):
-#   postgres (creates sandbox/airflow DBs and read-only roles) -> sandbox-seed -> api
+#   postgres (creates sandbox/airflow DBs and read-only roles) -> sandbox-seed, api-seed -> api -> web -> nginx
 #   kafka -> kafka-init (topics) -> validator, kafka-exporter, api, spark-bronze
 #   minio -> minio-init (buckets) -> spark-bronze, Airflow
 #   postgres -> airflow-init (DB migrate + admin user) -> airflow-scheduler, airflow-webserver
 #
 # Image tags are pinned. Exception: Chainguard publishes its free MinIO rebuild only as
 # :latest (the official MinIO images left Docker Hub in Sept 2026).
+
+# API settings shared by api and api-seed (users, reports and login tokens).
+x-api-env: &api-env
+  APP_DB_URL: postgresql+psycopg2://${POSTGRES_USER:-sqlagent}:${POSTGRES_PASSWORD:-sqlagent}@postgres:5432/${POSTGRES_DB:-sqlagent}
+  JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
+  JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-720}
+  ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+  DEMO_EMAIL: ${DEMO_EMAIL:-}
+  DEMO_PASSWORD: ${DEMO_PASSWORD:-}
 
 x-pipeline-env: &pipeline-env
   PROJECT_ROOT: /opt/project
@@ -243,7 +254,21 @@ services:
     restart: unless-stopped
 
   # Member 6: FastAPI service (the agent over HTTP). Sends events to Kafka and runs user
-  # queries read-only in the sandbox database as sandbox_ro.
+  # queries read-only in the sandbox database as sandbox_ro. Users, reports, uploaded schemas
+  # and approvals live in the "app" schema of the sqlagent database (Alembic migrations).
+  # Creates the app tables (Alembic) and the demo/admin accounts, then exits.
+  api-seed:
+    image: sqlagent-api:1.0
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["python", "-m", "sql_agent.api.seed"]
+    environment:
+      <<: *api-env
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
   api:
     image: sqlagent-api:1.0
     build:
@@ -251,6 +276,7 @@ services:
       dockerfile: Dockerfile.api
     ports: ["8000:8000"]
     environment:
+      <<: *api-env
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       AGENT_PUBLISH_EVENTS: "1"
       GROQ_API_KEY: ${GROQ_API_KEY:-}
@@ -258,15 +284,50 @@ services:
       SANDBOX_DB_URL: postgresql://sandbox_ro:${SANDBOX_RO_PASSWORD:-sandbox_ro}@postgres:5432/sandbox
       ML_ENABLED: ${ML_ENABLED:-true}
       ML_MIN_CONFIDENCE: ${ML_MIN_CONFIDENCE:-0.6}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,http://localhost:3000}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      RATE_LIMIT_ANALYZE: ${RATE_LIMIT_ANALYZE:-30/minute}
+      RATE_LIMIT_AUTH: ${RATE_LIMIT_AUTH:-10/minute}
+      MAX_REQUEST_BYTES: ${MAX_REQUEST_BYTES:-1048576}
+      API_AUTO_MIGRATE: "false"   # api-seed already ran the migrations
     depends_on:
       kafka-init: { condition: service_completed_successfully }
       sandbox-seed: { condition: service_completed_successfully }
+      api-seed: { condition: service_completed_successfully }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 8
       start_period: 30s
+    restart: unless-stopped
+
+  # Web app (Next.js). Calls the API at /api through nginx, so it needs no CORS.
+  web:
+    image: sqlagent-web:1.0
+    build:
+      context: ./web
+    environment:
+      NODE_ENV: production
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+    restart: unless-stopped
+
+  # One address for everything: http://localhost  ->  / web app,  /api/ FastAPI.
+  nginx:
+    image: nginx:1.27-alpine
+    ports: ["${HTTP_PORT:-80}:80"]
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      web: { condition: service_healthy }
+      api: { condition: service_healthy }
     restart: unless-stopped
 
   # Bronze: Kafka valid_events -> Delta on MinIO (streaming). Same image as Airflow.

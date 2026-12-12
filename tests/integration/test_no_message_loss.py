@@ -40,7 +40,8 @@ def kafka_up():
 class NoMessageLossTest(unittest.TestCase):
     def setUp(self):
         run = uuid.uuid4().hex[:8]
-        self.topics = {"raw": f"test_raw_{run}", "valid": f"test_valid_{run}", "dlq": f"test_dlq_{run}"}
+        self.topics = {"raw": f"test_raw_{run}", "valid": f"test_valid_{run}", "dlq": f"test_dlq_{run}",
+                       "feedback": f"test_feedback_{run}"}
         self.group = f"test-validator-{run}"
         self.admin = AdminClient({"bootstrap.servers": BOOTSTRAP})
         futures = self.admin.create_topics(
@@ -58,7 +59,7 @@ class NoMessageLossTest(unittest.TestCase):
     def _start_validator(self, *extra):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "KAFKA_BOOTSTRAP_SERVERS": BOOTSTRAP,
                "TOPIC_RAW": self.topics["raw"], "TOPIC_VALID": self.topics["valid"],
-               "TOPIC_DLQ": self.topics["dlq"], "TOPIC_FEEDBACK": "",
+               "TOPIC_DLQ": self.topics["dlq"], "TOPIC_FEEDBACK": self.topics["feedback"],
                "VALIDATOR_GROUP": self.group}
         return subprocess.Popen([sys.executable, "-m", "sql_agent.events.validator", "--no-metrics", *extra],
                                 env=env, cwd=ROOT)

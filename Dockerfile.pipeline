@@ -5,7 +5,7 @@
 # Everything is installed at BUILD time: containers never run pip at start, and the Spark
 # jars (Delta, Kafka connector, S3A) are downloaded into the Ivy cache here, so jobs start
 # without internet access.
-FROM apache/airflow:2.10.5-python3.11
+FROM apache/airflow:2.10.5-python3.12
 
 USER root
 RUN apt-get update \

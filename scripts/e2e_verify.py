@@ -41,6 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 API = os.getenv("E2E_API_URL", "http://localhost:8000")
+WEB = os.getenv("E2E_WEB_URL", "http://localhost")  # nginx: web app at /, API at /api
 AIRFLOW = os.getenv("E2E_AIRFLOW_URL", "http://localhost:8080")
 PROMETHEUS = os.getenv("E2E_PROMETHEUS_URL", "http://localhost:9090")
 GRAFANA = os.getenv("E2E_GRAFANA_URL", "http://localhost:3000")
@@ -69,7 +70,9 @@ def http(method, url, body=None, auth=None, timeout=15):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Content-Type", "application/json")
-    if auth:
+    if isinstance(auth, str):  # API login token
+        req.add_header("Authorization", f"Bearer {auth}")
+    elif auth:
         token = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
         req.add_header("Authorization", f"Basic {token}")
     try:
@@ -125,16 +128,39 @@ def step_health():
         check("all prometheus targets up", not down, f"down: {down}" if down else "")
 
 
+def api_token():
+    """Log in as the demo user (DEMO_EMAIL / DEMO_PASSWORD, created by api-seed), or register
+    a throw-away user when no demo account is configured."""
+    email, password = os.getenv("DEMO_EMAIL"), os.getenv("DEMO_PASSWORD")
+    if email and password:
+        code, body = http("POST", f"{API}/auth/login", {"email": email, "password": password})
+    else:
+        code, body = http("POST", f"{API}/auth/register",
+                          {"email": f"e2e-{uuid.uuid4().hex[:8]}@sqlagent.dev", "password": uuid.uuid4().hex})
+    check("api login", code in (200, 201) and isinstance(body, dict), body if code not in (200, 201) else "")
+    return body.get("access_token") if isinstance(body, dict) else None
+
+
+def step_web():
+    code, _ = http("GET", f"{WEB}/login")
+    check("web app answers through nginx", code == 200, code)
+    code, body = http("GET", f"{WEB}/api/health")
+    check("api answers through nginx at /api", code == 200 and isinstance(body, dict), code)
+    code, _ = http("POST", f"{API}/analyze", {"sql": "SELECT 1"})
+    check("api refuses /analyze without login", code == 401, code)
+
+
 def step_agent():
+    token = api_token()
     code, rep = http("POST", f"{API}/analyze", {"sql": "SELECT id, name FROM customers WHERE id = 'abc'"},
-                     timeout=60)
+                     auth=token, timeout=60)
     ok = code == 200 and isinstance(rep, dict)
     cats = [e["category"] for e in rep.get("errors", [])] if ok else []
     check("agent finds the type error on PostgreSQL", ok and "DATA_TYPE_ERROR" in cats, cats or rep)
     check("agent reports the ML classifier status", ok and rep.get("ml_status") in
           ("agreed", "disagreed", "used", "below_threshold", "not_applicable"),
           {"ml_status": rep.get("ml_status"), "ml_predictions": rep.get("ml_predictions")} if ok else rep)
-    code, rep = http("POST", f"{API}/analyze", {"sql": "DROP TABLE customers"})
+    code, rep = http("POST", f"{API}/analyze", {"sql": "DROP TABLE customers"}, auth=token)
     check("agent refuses destructive SQL", code == 200 and isinstance(rep, dict) and rep.get("status") == "rejected",
           rep.get("status") if isinstance(rep, dict) else rep)
 
@@ -264,6 +290,7 @@ def wait_bronze(before, expected):
 # ---------------------------------------------------------------- modes
 def mode_e2e(n):
     step_health()
+    step_web()
     step_agent()
     step_readonly_roles()
     events, dups = make_events("e2e", n)

@@ -88,6 +88,11 @@ class BaseConsumer:
             return False
         if err.code() == KafkaError._PARTITION_EOF:
             return True
+        if err.code() in (KafkaError.UNKNOWN_TOPIC_OR_PART, KafkaError._UNKNOWN_TOPIC):
+            # One of the subscribed topics does not exist (yet). Keep consuming the
+            # others instead of crashing; it is picked up once it is created.
+            print(f"consumer: topic not available yet: {err.str()}", flush=True)
+            return True
         raise KafkaException(err)
 
     def _process_one(self, msg):

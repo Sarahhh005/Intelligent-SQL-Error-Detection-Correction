@@ -1,0 +1,17 @@
+node_modules
+.next
+out
+build
+coverage
+public/monaco
+npm-debug.log*
+*.tsbuildinfo
+.env*
+!.env.example
+.git
+.gitignore
+Dockerfile
+.dockerignore
+README.md
+.vscode
+.idea

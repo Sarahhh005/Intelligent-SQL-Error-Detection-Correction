@@ -190,7 +190,24 @@ The sample for JOIN is small (one query), so treat that number as indicative onl
 
 ## Quick start
 
-Requirements: Python 3.10 or newer, Git.
+### The whole platform, one command (Docker)
+
+Requirements: Docker Desktop (WSL 2 on Windows), about 8 GB of free RAM.
+
+```bash
+cp .env.example .env        # then set SILVER_SALT and JWT_SECRET (any long random strings)
+make up                     # = docker compose up -d --build
+```
+
+On Windows without `make`: `powershell -ExecutionPolicy Bypass -File scripts/up.ps1` (it also creates `.env` with random secrets).
+
+Then open **http://localhost** and log in with `DEMO_EMAIL` / `DEMO_PASSWORD` from `.env` (or register).
+The API docs are at http://localhost/api/docs, Grafana at http://localhost:3000, Airflow at http://localhost:8080.
+See [docs/platform.md](docs/platform.md) for the architecture of the web app and API.
+
+### Python only (no Docker)
+
+Requirements: Python 3.12 or newer, Git.
 
 ```bash
 git clone https://github.com/Sarahhh005/Intelligent-SQL-Error-Detection-Correction.git
@@ -207,7 +224,11 @@ The platform works without an API key. Rule-based detection and fixes run offlin
 
 ## Using the platform
 
-**Web interface** (Streamlit):
+**Web app** (Next.js, http://localhost after `make up`): a SQL editor that underlines the errors,
+a side-by-side diff of the fix with an **Approve** button, your history, a dashboard and your
+uploaded schemas. To work on it without Docker see [web/README.md](web/README.md).
+
+**Streamlit demo** (single page, no login):
 
 ```bash
 streamlit run ui/streamlit_app.py
@@ -257,6 +278,11 @@ Copy `.env.example` to `.env` and adjust:
 | `ML_MIN_CONFIDENCE` | Minimum classifier confidence before its category is used (only when there is no SQLSTATE and the rules found no label); below it the regex fallback is used | `0.6` |
 | `ML_MODEL_DIR` | Folder with `sql_only.joblib`, `sql_and_message.joblib`, `metadata.json` | `models/error_classifier` |
 | `SILVER_SALT` | Secret for hashing user ids in Silver (required by the Silver job) | none |
+| `JWT_SECRET` | Signs the API's login tokens (required by docker compose) | random per process |
+| `APP_DB_URL` | API database: users, reports, schemas, approvals | SQLite `data/app.db` (PostgreSQL in Docker) |
+| `CORS_ORIGINS` | Browser origins allowed to call the API directly | `http://localhost,http://localhost:3000` |
+| `RATE_LIMIT_ANALYZE` / `RATE_LIMIT_AUTH` | Requests per user (analyze) and per IP (login, register) | `30/minute` / `10/minute` |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `DEMO_EMAIL`, `DEMO_PASSWORD` | Accounts created by `api-seed` | see `.env.example` |
 
 Restart the app after changing `.env`.
 
@@ -325,11 +351,16 @@ It runs the real code of every layer, loads Gold into PostgreSQL and reconciles 
 ```bash
 pip install -e ".[api]"
 uvicorn sql_agent.api.main:app --port 8000        # or: docker compose up -d api
-curl -X POST localhost:8000/analyze -H "Content-Type: application/json" \
-     -d '{"sql": "SELECT nme FROM customers", "user_id": "user_42"}'
-curl -X POST localhost:8000/approve -H "Content-Type: application/json" -d '{"request_id": "<from the answer>"}'
+TOKEN=$(curl -s -X POST localhost:8000/auth/register -H "Content-Type: application/json" \
+     -d '{"email": "me@team.dev", "password": "a-long-password"}' | python -c "import sys,json;print(json.load(sys.stdin)['access_token'])")
+curl -X POST localhost:8000/analyze -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"sql": "SELECT nme FROM customers"}'
+curl -X POST localhost:8000/reports/<request_id>/approve -H "Authorization: Bearer $TOKEN"
 ```
 
+Every endpoint except `/auth/*`, `/health` and `/metrics` needs the token; the user id comes from
+the token, never from the request. Reports are stored in the database (`app` schema), so they can
+be approved after a restart. All endpoints: [docs/platform.md](docs/platform.md).
 Interactive docs at http://localhost:8000/docs, Prometheus metrics at `/metrics`.
 
 ### MinIO & Bronze Layer (Member 3)

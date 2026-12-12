@@ -1,5 +1,5 @@
-# Image for the FastAPI service. Owner: member 6.
-FROM python:3.11-slim
+# Image for the FastAPI service and the api-seed job. Owner: member 6.
+FROM python:3.12-slim
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
@@ -10,4 +10,5 @@ RUN pip install --no-cache-dir ".[api,sandbox]"
 COPY models/error_classifier ./models/error_classifier
 ENV PYTHONUNBUFFERED=1 ML_MODEL_DIR=/app/models/error_classifier
 EXPOSE 8000
-CMD ["uvicorn", "sql_agent.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# --proxy-headers: behind nginx, rate limits see the real client IP, not the proxy.
+CMD ["uvicorn", "sql_agent.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
