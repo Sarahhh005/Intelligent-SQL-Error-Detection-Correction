@@ -1,74 +1,82 @@
-﻿import pytest
+"""sql_agent.ml.predict: the trained TF-IDF + Logistic Regression models.
 
-from src.sql_agent.ml.predict import (
-    CodeBERTClassifier,
-    DEFAULT_MODEL_DIR,
-    LABEL_TO_CATEGORY,
-)
+The real-model tests use the joblib files in models/error_classifier and skip only when
+those files are absent (a fresh clone before training).
+"""
+import json
 
+import pytest
 
-MODEL_AVAILABLE = DEFAULT_MODEL_DIR.is_dir()
+pytest.importorskip("sklearn")
 
+from sql_agent.ml import predict as ml_predict  # noqa: E402
+from sql_agent.ml.predict import KNOWN_CATEGORIES, ModelUnavailableError  # noqa: E402
 
-@pytest.fixture(scope="module")
-def classifier():
-    if not MODEL_AVAILABLE:
-        pytest.skip("Local CodeBERT model is not available.")
-
-    return CodeBERTClassifier(device="cpu")
-
-
-def test_label_mapping_contains_five_categories():
-    assert len(LABEL_TO_CATEGORY) == 5
-    assert LABEL_TO_CATEGORY["syntax_error"] == "SYNTAX_ERROR"
-    assert LABEL_TO_CATEGORY["invalid_table"] == "INVALID_TABLE"
-    assert LABEL_TO_CATEGORY["invalid_column"] == "INVALID_COLUMN"
-    assert LABEL_TO_CATEGORY["wrong_join"] == "JOIN_ERROR"
-    assert LABEL_TO_CATEGORY["missing_group_by"] == "GROUP_BY_ERROR"
+MODEL_DIR = ml_predict.MODEL_DIR
+HAVE_MODELS = all((MODEL_DIR / f).is_file() for f in ml_predict.MODEL_FILES.values())
+needs_models = pytest.mark.skipif(not HAVE_MODELS, reason="trained models are not in models/error_classifier")
 
 
-def test_codebert_predicts_invalid_table(classifier):
-    result = classifier.predict(
-        sql="SELECT * FROM unknown_table;",
-        error_message='relation "unknown_table" does not exist',
+def test_known_categories_are_the_six_training_classes():
+    assert KNOWN_CATEGORIES == {"SYNTAX_ERROR", "INVALID_TABLE", "INVALID_COLUMN",
+                                "JOIN_ERROR", "GROUP_BY_ERROR", "DATA_TYPE_ERROR"}
+
+
+def test_missing_model_raises_instead_of_returning_none(tmp_path):
+    with pytest.raises(ModelUnavailableError, match="model file not found"):
+        ml_predict.predict("SELECT 1", model_dir=tmp_path)
+
+
+def test_broken_model_file_raises(tmp_path):
+    (tmp_path / "sql_only.joblib").write_bytes(b"not a joblib file")
+    with pytest.raises(ModelUnavailableError, match="could not load"):
+        ml_predict.predict("SELECT 1", model_dir=tmp_path)
+
+
+def test_status_reports_the_reason(tmp_path):
+    out = ml_predict.status(model_dir=tmp_path)
+    assert set(out) == {"sql_only", "sql_and_message"}
+    assert all("not found" in v for v in out.values())
+
+
+def test_empty_sql_is_rejected():
+    with pytest.raises(ValueError, match="non-empty"):
+        ml_predict.predict("   ")
+
+
+@needs_models
+def test_metadata_lists_the_six_classes():
+    meta = json.loads((MODEL_DIR / "metadata.json").read_text(encoding="utf-8"))
+    assert set(meta["labels"]) == KNOWN_CATEGORIES
+
+
+@needs_models
+def test_sql_and_message_model_is_used_when_a_message_is_given():
+    out = ml_predict.predict("SELECT * FROM unknown_table", 'relation "unknown_table" does not exist')
+    assert out["model"] == "sql_and_message"
+    assert out["category"] == "INVALID_TABLE"
+
+
+@needs_models
+def test_sql_only_model_is_used_without_a_message():
+    out = ml_predict.predict("SELECT name, COUNT(*) FROM employees")
+    assert out["model"] == "sql_only"
+    assert out["category"] in KNOWN_CATEGORIES
+
+
+@needs_models
+def test_type_mismatch_message_predicts_data_type_error():
+    out = ml_predict.predict(
+        "SELECT * FROM trip t1 JOIN weather t2 ON t1.zip_code = t2.mean_temperature_f",
+        "operator does not exist: character varying = double precision",
     )
-
-    assert result["predicted_label"] == "invalid_table"
-    assert result["error_category"] == "INVALID_TABLE"
-    assert result["model"] == "codebert"
-    assert result["database"] == "postgresql"
+    assert out["category"] == "DATA_TYPE_ERROR"
 
 
-def test_prediction_probabilities_are_valid(classifier):
-    result = classifier.predict(
-        sql="SELECT * FROM unknown_table;",
-        error_message='relation "unknown_table" does not exist',
-    )
-
-    probabilities = result["probabilities"]
-
-    assert len(probabilities) == 5
-    assert all(0 <= value <= 1 for value in probabilities.values())
-    assert sum(probabilities.values()) == pytest.approx(1.0, abs=1e-5)
-    assert result["confidence"] == pytest.approx(
-        max(probabilities.values())
-    )
-
-
-def test_predict_rejects_empty_sql(classifier):
-    with pytest.raises(ValueError, match="sql must be a non-empty string"):
-        classifier.predict(
-            sql="   ",
-            error_message="some PostgreSQL error",
-        )
-
-
-def test_predict_rejects_empty_error_message(classifier):
-    with pytest.raises(
-        ValueError,
-        match="error_message must be a non-empty string",
-    ):
-        classifier.predict(
-            sql="SELECT * FROM users;",
-            error_message="   ",
-        )
+@needs_models
+def test_probabilities_are_valid():
+    out = ml_predict.predict("SELEC name FROM employees", 'syntax error at or near "SELEC"')
+    probs = out["probabilities"]
+    assert set(probs) == KNOWN_CATEGORIES
+    assert sum(probs.values()) == pytest.approx(1.0, abs=1e-6)
+    assert out["confidence"] == pytest.approx(max(probs.values()))

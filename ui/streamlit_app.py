@@ -7,22 +7,19 @@ Run from the project root:
 
 import json
 import os
+import sys
+import uuid
+from pathlib import Path
 
 import streamlit as st
 
-from sql_agent import agent
+# Hosted runs (Streamlit Community Cloud) install requirements.txt but not this
+# package: find it in src/ next to ui/.
+SRC = Path(__file__).resolve().parents[1] / "src"
+if SRC.is_dir() and str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
-
-# ==========================================================
-# CODEBERT MODEL LOADER
-# ==========================================================
-
-@st.cache_resource
-def load_codebert():
-    """Load the local CodeBERT model once and reuse it."""
-    from sql_agent.ml.predict import CodeBERTClassifier
-
-    return CodeBERTClassifier()
+from sql_agent import agent  # noqa: E402
 
 
 # ==========================================================
@@ -110,11 +107,13 @@ st.session_state.setdefault("behavior", "")
 st.session_state.setdefault("expected", "")
 st.session_state.setdefault("ddl", agent.SCHEMA_DDL)
 st.session_state.setdefault("report", None)
+# Identifies this browser session in the events sent to Kafka (AGENT_PUBLISH_EVENTS=1).
+st.session_state.setdefault("session_id", f"ui-{uuid.uuid4()}")
+USER_ID = os.getenv("AGENT_USER_ID", "streamlit_user")
 
-# CodeBERT result state
-st.session_state.setdefault("codebert_prediction", None)
-st.session_state.setdefault("codebert_device", "Unknown")
-st.session_state.setdefault("codebert_error_message", None)
+# ML classifier playground state
+st.session_state.setdefault("ml_prediction", None)
+st.session_state.setdefault("ml_error_message", None)
 
 
 # ==========================================================
@@ -165,7 +164,7 @@ def render_report(rep):
     if (
         rep.errors
         and rep.explanation_source == "template"
-        and os.getenv("OPENAI_API_KEY")
+        and os.getenv("GROQ_API_KEY")
     ):
         st.warning(
             "The LLM was not used for this explanation. Reason: "
@@ -231,6 +230,16 @@ def render_report(rep):
             use_container_width=True,
         )
 
+    # ---------- ML classifier status ----------
+
+    if rep.ml_predictions:
+        ml = rep.ml_predictions[-1]
+        detail = (
+            f"{ml.category} ({ml.confidence:.0%}, {ml.model})"
+            if ml.category else (ml.detail or "")
+        )
+        st.caption(f"ML classifier: {ml.status} - {detail}")
+
     # ---------- Explanation ----------
 
     if rep.explanation:
@@ -287,7 +296,12 @@ def render_report(rep):
 
     # ---------- Approval ----------
 
-    if rep.corrections:
+    if rep.corrections and not rep.approval_required:
+        st.info(
+            "This correction did not pass validation, so it cannot be approved."
+        )
+
+    if rep.corrections and rep.approval_required:
 
         if rep.approved:
             st.success(
@@ -301,7 +315,11 @@ def render_report(rep):
             )
 
             if st.button("Approve correction", key="approve"):
-                st.session_state.report = agent.approve_correction(rep)
+                st.session_state.report = agent.approve_correction(
+                    rep,
+                    user_id=USER_ID,
+                    session_id=st.session_state.session_id,
+                )
                 st.rerun()
 
     # ---------- Additional Information ----------
@@ -324,7 +342,7 @@ with st.sidebar:
 
     st.header("Settings")
 
-    llm_on = bool(os.getenv("OPENAI_API_KEY"))
+    llm_on = bool(os.getenv("GROQ_API_KEY"))
 
     st.write(
         "LLM:",
@@ -368,170 +386,70 @@ st.title("SQL Error Detection & Correction")
 
 
 # ==========================================================
-# CODEBERT MODEL PLAYGROUND
+# ML CLASSIFIER PLAYGROUND
 # ==========================================================
 
 st.divider()
 
-st.header("CodeBERT Model Playground")
+st.header("ML Classifier Playground")
 
 st.caption(
-    "Test the trained CodeBERT classifier directly "
-    "using a PostgreSQL SQL query and its error message."
+    "Test the trained 6-class error classifier (TF-IDF + Logistic Regression) directly. "
+    "With an error message the sql_and_message model is used; without one, sql_only."
 )
 
 with st.container(border=True):
 
-    # SQL input
-    codebert_sql = st.text_area(
+    ml_sql = st.text_area(
         "SQL Query",
         value="SELECT name FROM custumers",
         height=100,
-        key="codebert_sql",
+        key="ml_sql",
     )
 
-    # PostgreSQL error input
-    # IMPORTANT: This widget uses codebert_error_input,
-    # not codebert_error_message.
-    codebert_error = st.text_area(
-        "PostgreSQL Error Message",
+    ml_error = st.text_area(
+        "PostgreSQL Error Message (optional)",
         value='relation "custumers" does not exist',
         height=80,
-        key="codebert_error_input",
+        key="ml_error_input",
     )
 
-    predict_clicked = st.button(
-        "Run CodeBERT Prediction",
-        type="primary",
-        key="run_codebert",
-    )
-
-    # ---------- Run Prediction ----------
-
-    if predict_clicked:
-
-        if not codebert_sql.strip() or not codebert_error.strip():
-
-            st.error(
-                "Enter both SQL query and error message."
-            )
-
+    if st.button("Run ML Prediction", type="primary", key="run_ml"):
+        if not ml_sql.strip():
+            st.session_state["ml_error_message"] = "Enter a SQL query."
+            st.session_state["ml_prediction"] = None
         else:
-
             try:
+                from sql_agent.ml.predict import predict as ml_predict
 
-                with st.spinner(
-                    "Loading CodeBERT and predicting..."
-                ):
+                with st.spinner("Predicting..."):
+                    st.session_state["ml_prediction"] = ml_predict(ml_sql, ml_error or None)
+                st.session_state["ml_error_message"] = None
+            except Exception as exc:  # ModelUnavailableError: show it, never hide it
+                st.session_state["ml_error_message"] = f"{type(exc).__name__}: {exc}"
+                st.session_state["ml_prediction"] = None
 
-                    classifier = load_codebert()
-
-                    prediction = classifier.predict(
-                        codebert_sql,
-                        codebert_error,
-                    )
-
-                # Save successful prediction
-                st.session_state["codebert_prediction"] = prediction
-
-                st.session_state["codebert_device"] = str(
-                    classifier.device
-                )
-
-                st.session_state["codebert_error_message"] = None
-
-            except Exception as exc:
-
-                # Save error under a separate non-widget key
-                st.session_state["codebert_error_message"] = str(exc)
-
-                st.session_state["codebert_prediction"] = None
-
-    # ---------- Display Prediction Results ----------
-
-    prediction = st.session_state.get("codebert_prediction")
-
-    prediction_error = st.session_state.get(
-        "codebert_error_message"
-    )
+    prediction = st.session_state.get("ml_prediction")
+    prediction_error = st.session_state.get("ml_error_message")
 
     if prediction_error:
-
-        st.error(
-            f"CodeBERT failed: {prediction_error}"
-        )
+        st.error(f"ML classifier unavailable: {prediction_error}")
 
     if prediction:
-
-        st.success(
-            "Prediction completed successfully."
-        )
-
         c1, c2, c3 = st.columns(3)
-
-        c1.metric(
-            "Predicted Label",
-            prediction["predicted_label"],
-        )
-
-        c2.metric(
-            "Error Category",
-            prediction["error_category"],
-        )
-
-        c3.metric(
-            "Model Confidence",
-            f'{prediction["confidence"]:.2%}',
-        )
-
-        st.write(
-            "**Model:**",
-            prediction["model"],
-        )
-
-        st.write(
-            "**Database:**",
-            prediction["database"],
-        )
-
-        st.write(
-            "**Device:**",
-            st.session_state.get(
-                "codebert_device",
-                "Unknown",
-            ),
-        )
-
-        # ---------- Class Probabilities ----------
+        c1.metric("Error Category", prediction["category"])
+        c2.metric("Model Confidence", f'{prediction["confidence"]:.2%}')
+        c3.metric("Model", prediction["model"])
 
         st.subheader("Class Probabilities")
-
-        probabilities = prediction["probabilities"]
-
         probability_rows = [
-            {
-                "Class": label,
-                "Probability": probability,
-            }
+            {"Class": label, "Probability": probability}
             for label, probability in sorted(
-                probabilities.items(),
-                key=lambda item: item[1],
-                reverse=True,
+                prediction["probabilities"].items(), key=lambda item: item[1], reverse=True,
             )
         ]
-
-        st.dataframe(
-            probability_rows,
-            hide_index=True,
-            use_container_width=True,
-        )
-
-        st.bar_chart(
-            {
-                row["Class"]: row["Probability"]
-                for row in probability_rows
-            }
-        )
+        st.dataframe(probability_rows, hide_index=True, use_container_width=True)
+        st.bar_chart({row["Class"]: row["Probability"] for row in probability_rows})
 
 
 # ==========================================================
@@ -630,6 +548,8 @@ if analyze_clicked:
             db_error_message=(
                 st.session_state.dbmsg or None
             ),
+            user_id=USER_ID,
+            session_id=st.session_state.session_id,
         )
 
 

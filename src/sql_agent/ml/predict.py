@@ -1,117 +1,104 @@
-﻿"""Local CodeBERT inference for PostgreSQL SQL errors."""
+﻿"""Error-type prediction with the trained TF-IDF + Logistic Regression models.
 
+Models (trained by sql_agent.ml.train_classifier, split by database):
+- models/error_classifier/sql_only.joblib         features: masked SQL + keyword profile
+- models/error_classifier/sql_and_message.joblib  features: the same + masked error message
+
+``predict(sql, error_message=None)`` uses sql_and_message when a message is given,
+otherwise sql_only. Inputs are masked exactly like the training data
+(sql_agent.ml.features), so the model never sees raw values.
+
+Failures are never hidden: a missing or broken model raises ModelUnavailableError, and
+the agent reports it in FinalReport.ml_status / ml_predictions (see agent.classify_with_model).
+"""
 from __future__ import annotations
 
-import json
+import os
+import threading
 from pathlib import Path
-from typing import Any
-
-import torch
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
-
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_MODEL_DIR = (
-    PROJECT_ROOT / "models" / "error_classifier" / "codebert"
-)
+MODEL_DIR = Path(os.getenv("ML_MODEL_DIR", PROJECT_ROOT / "models" / "error_classifier"))
+MODEL_FILES = {"sql_only": "sql_only.joblib", "sql_and_message": "sql_and_message.joblib"}
 
-LABEL_TO_CATEGORY = {
-    "syntax_error": "SYNTAX_ERROR",
-    "invalid_table": "INVALID_TABLE",
-    "invalid_column": "INVALID_COLUMN",
-    "wrong_join": "JOIN_ERROR",
-    "missing_group_by": "GROUP_BY_ERROR",
-}
+# Training labels are already the agent's categories (see features.LABEL_TO_CATEGORY).
+KNOWN_CATEGORIES = {"SYNTAX_ERROR", "INVALID_TABLE", "INVALID_COLUMN", "JOIN_ERROR",
+                    "GROUP_BY_ERROR", "DATA_TYPE_ERROR"}
 
 
-class CodeBERTClassifier:
-    """Classify PostgreSQL SQL errors using a locally trained CodeBERT model."""
+class ModelUnavailableError(RuntimeError):
+    """The model file is missing, cannot be loaded, or cannot predict."""
 
-    def __init__(
-        self,
-        model_dir: str | Path = DEFAULT_MODEL_DIR,
-        max_length: int = 256,
-        device: str | None = None,
-    ) -> None:
-        self.model_dir = Path(model_dir)
-        self.max_length = max_length
-        self.device = torch.device(
-            device or ("cuda" if torch.cuda.is_available() else "cpu")
-        )
 
-        if not self.model_dir.is_dir():
-            raise FileNotFoundError(
-                f"CodeBERT model directory not found: {self.model_dir}"
+_models: dict = {}
+_lock = threading.Lock()
+
+
+def _load(name: str, model_dir: Path | None = None):
+    model_dir = Path(model_dir or MODEL_DIR)
+    key = (str(model_dir), name)
+    with _lock:
+        if key in _models:
+            return _models[key]
+        path = model_dir / MODEL_FILES[name]
+        if not path.is_file():
+            raise ModelUnavailableError(
+                f"model file not found: {path}. Train it with: python -m sql_agent.ml.train_classifier"
             )
+        try:
+            import joblib
 
-        mapping_path = self.model_dir / "label_mapping.json"
-        with mapping_path.open("r", encoding="utf-8") as file:
-            mapping = json.load(file)
+            model = joblib.load(path)
+        except Exception as exc:
+            raise ModelUnavailableError(f"could not load {path.name}: {type(exc).__name__}: {exc}") from exc
+        _models[key] = model
+        return model
 
-        self.id2label = {
-            int(index): label
-            for index, label in mapping["id2label"].items()
-        }
 
-        self.tokenizer = AutoTokenizer.from_pretrained(
-            str(self.model_dir),
-            local_files_only=True,
-        )
+def make_features(sql: str, error_message: str | None = None):
+    """One-row DataFrame with the same columns the models were trained on."""
+    import pandas as pd
 
-        self.model = AutoModelForSequenceClassification.from_pretrained(
-            str(self.model_dir),
-            local_files_only=True,
-            use_safetensors=True,
-        )
+    from sql_agent.ml.features import keyword_profile, mask_message, mask_sql
 
-        self.model.to(self.device)
-        self.model.eval()
+    return pd.DataFrame([{
+        "sql_masked": mask_sql(sql or ""),
+        "keyword_profile": keyword_profile(sql or ""),
+        "error_message_masked": mask_message(error_message or ""),
+    }])
 
-        if self.model.config.num_labels != len(self.id2label):
-            raise ValueError("Model output size does not match label mapping.")
 
-    def predict(self, sql: str, error_message: str) -> dict[str, Any]:
-        """Return the predicted error label, category, confidence and probabilities."""
+def predict(sql: str, error_message: str | None = None, model_dir: Path | None = None) -> dict:
+    """Return {"category", "confidence", "model", "probabilities"}."""
+    if not isinstance(sql, str) or not sql.strip():
+        raise ValueError("sql must be a non-empty string")
+    name = "sql_and_message" if error_message and error_message.strip() else "sql_only"
+    model = _load(name, model_dir)
+    try:
+        x = make_features(sql, error_message)
+        proba = model.predict_proba(x)[0]
+        classes = [str(c) for c in model.classes_]
+    except Exception as exc:
+        raise ModelUnavailableError(f"{name} prediction failed: {type(exc).__name__}: {exc}") from exc
+    best = int(proba.argmax())
+    category = classes[best]
+    if category not in KNOWN_CATEGORIES:
+        raise ModelUnavailableError(f"{name} returned an unknown label: {category!r}")
+    return {
+        "category": category,
+        "confidence": float(proba[best]),
+        "model": name,
+        "probabilities": {c: float(p) for c, p in zip(classes, proba)},
+    }
 
-        if not isinstance(sql, str) or not sql.strip():
-            raise ValueError("sql must be a non-empty string.")
 
-        if not isinstance(error_message, str) or not error_message.strip():
-            raise ValueError("error_message must be a non-empty string.")
-
-        model_input = (
-            f"SQL Query: {sql.strip()}\n"
-            f"Error Message: {error_message.strip()}"
-        )
-
-        inputs = self.tokenizer(
-            model_input,
-            return_tensors="pt",
-            truncation=True,
-            max_length=self.max_length,
-        )
-
-        inputs = {
-            name: tensor.to(self.device)
-            for name, tensor in inputs.items()
-        }
-
-        with torch.inference_mode():
-            logits = self.model(**inputs).logits
-            probabilities_tensor = torch.softmax(logits, dim=-1)[0]
-
-        probabilities = probabilities_tensor.cpu().tolist()
-        predicted_id = int(probabilities_tensor.argmax().item())
-        predicted_label = self.id2label[predicted_id]
-
-        return {
-            "predicted_label": predicted_label,
-            "error_category": LABEL_TO_CATEGORY[predicted_label],
-            "confidence": float(probabilities[predicted_id]),
-            "probabilities": {
-                self.id2label[index]: float(probability)
-                for index, probability in enumerate(probabilities)
-            },
-            "model": "codebert",
-            "database": "postgresql",
-        }
+def status(model_dir: Path | None = None) -> dict:
+    """{model name: "ok" or the reason it cannot be used}. Used by /health."""
+    out = {}
+    for name in MODEL_FILES:
+        try:
+            _load(name, model_dir)
+            out[name] = "ok"
+        except ModelUnavailableError as exc:
+            out[name] = str(exc)
+    return out

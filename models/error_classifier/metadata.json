@@ -1,0 +1,57 @@
+{
+  "trained_at": "2026-12-11T21:07:54+00:00",
+  "data": "data/datasets/error_dataset_verified.csv (via sql_agent.ml.features)",
+  "rows": 61705,
+  "train_rows": 49628,
+  "test_rows": 12077,
+  "label_counts": {
+    "SYNTAX_ERROR": 18811,
+    "INVALID_TABLE": 18287,
+    "INVALID_COLUMN": 18086,
+    "JOIN_ERROR": 3264,
+    "GROUP_BY_ERROR": 1710,
+    "DATA_TYPE_ERROR": 1547
+  },
+  "audit": {
+    "message_only": {
+      "accuracy": 1.0,
+      "macro_f1": 1.0
+    }
+  },
+  "train_databases": 125,
+  "test_databases": 32,
+  "split": "GroupShuffleSplit by database, test_size=0.2, seed=42",
+  "labels": [
+    "DATA_TYPE_ERROR",
+    "GROUP_BY_ERROR",
+    "INVALID_COLUMN",
+    "INVALID_TABLE",
+    "JOIN_ERROR",
+    "SYNTAX_ERROR"
+  ],
+  "models": {
+    "sql_only": {
+      "accuracy": 0.7979630702989153,
+      "macro_precision": 0.7247919637038578,
+      "macro_recall": 0.7673516194753077,
+      "macro_f1": 0.7248938273234539,
+      "train_seconds": 24.3,
+      "features": [
+        "sql_masked",
+        "keyword_profile"
+      ]
+    },
+    "sql_and_message": {
+      "accuracy": 1.0,
+      "macro_precision": 1.0,
+      "macro_recall": 1.0,
+      "macro_f1": 1.0,
+      "train_seconds": 8.8,
+      "features": [
+        "sql_masked",
+        "keyword_profile",
+        "error_message_masked"
+      ]
+    }
+  }
+}
