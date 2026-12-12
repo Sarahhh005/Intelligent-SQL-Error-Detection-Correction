@@ -3,6 +3,7 @@ import random
 import sys
 
 from sql_agent.generation.mutations import EXPECTED, generate, load_catalog
+from sql_agent.rules.rule_engine import detect_error_type
 from sql_agent.sandbox.db import Sandbox
 
 
@@ -35,9 +36,15 @@ def main():
             if res["sqlstate"] not in EXPECTED[etype]:
                 s["other_error"] += 1
                 continue
+            # The label comes from what PostgreSQL really reported, not from the mutation's
+            # intent: a join type-mismatch (42883) is a data-type error. See step10.
+            label = detect_error_type(res["sqlstate"], res["message"])
+            if label == "unknown":
+                s["other_error"] += 1
+                continue
             s["kept"] += 1
-            out.append([f"{etype}-{len(out) + 1}", r["id"], r["split"], r["database"],
-                        r["schema"], r["question"], etype, res["sqlstate"],
+            out.append([f"{label}-{len(out) + 1}", r["id"], r["split"], r["database"],
+                        r["schema"], r["question"], label, res["sqlstate"],
                         res["message"], bad_sql, r["pg_sql"], detail])
         if n % 500 == 0:
             print(f"  {n}/{len(rows)} queries done, {len(out)} samples kept")

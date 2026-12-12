@@ -1,6 +1,7 @@
-error_type,samples,percent,ratio_vs_largest
-syntax_error,18979,30.5,1.0
-invalid_table,18412,29.6,1.0
-invalid_column,18171,29.2,1.0
-wrong_join,4874,7.8,3.9
-missing_group_by,1717,2.8,11.1
+error_type,verified_samples,verified_percent,ratio_vs_largest,balanced_samples
+syntax_error,18979,30.5,1.0,1559
+invalid_table,18412,29.6,1.0,1559
+invalid_column,18171,29.2,1.0,1559
+wrong_join,3315,5.3,5.7,1559
+missing_group_by,1717,2.8,11.1,1559
+data_type_error,1559,2.5,12.2,1559

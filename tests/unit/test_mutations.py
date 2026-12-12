@@ -124,7 +124,9 @@ class RuleEngineTests(unittest.TestCase):
             ("42P01", 'missing FROM-clause entry for table "t9"', "wrong_join"),
             ("42P01", 'invalid reference to FROM-clause entry for table "t1"', "wrong_join"),
             ("42702", 'column reference "id" is ambiguous', "wrong_join"),
-            ("42883", "operator does not exist: integer = text", "wrong_join"),
+            # A type mismatch in a join condition is a data-type error, not a wrong join.
+            ("42883", "operator does not exist: integer = text", "data_type_error"),
+            ("22P02", 'invalid input syntax for type integer: "abc"', "data_type_error"),
             ("42803", 'column "a" must appear in the GROUP BY clause', "missing_group_by"),
         ]
         for code, message, expected in cases:

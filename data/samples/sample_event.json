@@ -1,0 +1,11 @@
+{
+  "event_id": "00000000-e2e0-4000-8000-000000000001",
+  "user_id": "user_e2e",
+  "session_id": "sess_e2e_0001",
+  "timestamp": "2026-12-11T10:00:00.000+00:00",
+  "database": "shop",
+  "sql_text": "SELECT nme FROM customers WHERE city = 'Cairo'",
+  "event_type": "query_submitted",
+  "source": "simulator",
+  "sql_dialect": "postgres"
+}

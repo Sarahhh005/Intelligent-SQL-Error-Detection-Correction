@@ -70,7 +70,7 @@ def iso(moment):
 
 class EventSimulator:
     def __init__(self, queries, rate=100, n_users=200, bad_rate=0.05, dup_rate=0.02,
-                 late_rate=0.03, seed=42, start=None):
+                 late_rate=0.03, seed=42, start=None, feedback_rate=0.3):
         if not MIN_RATE <= rate <= MAX_RATE:
             raise ValueError(f"rate must be between {MIN_RATE} and {MAX_RATE} events/second")
         if not queries:
@@ -81,6 +81,9 @@ class EventSimulator:
         self.rate = rate
         self.users = [f"user_{i:04d}" for i in range(n_users)]
         self.bad_rate, self.dup_rate, self.late_rate = bad_rate, dup_rate, late_rate
+        if not 0 <= feedback_rate <= 1:
+            raise ValueError("feedback_rate must be between 0 and 1")
+        self.feedback_rate = feedback_rate  # share of fixed errors that get approve/reject feedback
         self.rng = random.Random(seed)
         self.clock = start or datetime.now(timezone.utc)
         self.recent = []
@@ -89,23 +92,51 @@ class EventSimulator:
         return str(uuid.UUID(int=self.rng.getrandbits(128), version=4))
 
     def _make_event(self, user, session, row, sql):
-        return {"event_id": self._new_id(), "user_id": user, "session_id": session,
-                "timestamp": "", "database": row["schema"], "sql_text": sql,
-                "event_type": "query_submitted", "source": "simulator"}
+        event = {"event_id": self._new_id(), "user_id": user, "session_id": session,
+                 "timestamp": "", "database": row["schema"], "sql_text": sql,
+                 "event_type": "query_submitted", "source": "simulator"}
+        # The broken query really failed on PostgreSQL: send its error like the platform would,
+        # so the pipeline knows which queries failed (sessions, error-to-fix mining, Gold).
+        if sql == row.get("bad_sql") and row.get("sqlstate"):
+            event["event_type"] = "query_executed"
+            event["sqlstate"] = row["sqlstate"]
+            event["error_message"] = row.get("error_message") or None
+        elif sql == row.get("fixed_sql") and row.get("bad_sql"):
+            event["event_type"] = "query_executed"
+        return event
 
     def _start_scenario(self, pending, index, counter):
         rng = self.rng
         row = rng.choice(self.queries)
         user = rng.choice(self.users)
         session = f"sess_{self._new_id()[:8]}"
-        scenario = rng.choices(["error_then_fix", "good_only", "error_only"],
-                               weights=[50, 30, 20])[0]
+        scenario = rng.choices(["error_then_fix", "retry_then_fix", "good_only", "error_only"],
+                               weights=[40, 10, 30, 20])[0]
         if scenario == "good_only":
             return self._make_event(user, session, row, row["fixed_sql"])
         first = self._make_event(user, session, row, row["bad_sql"])
-        if scenario == "error_then_fix":
+        # The agent analysed the failed query: its request id links later feedback to it.
+        first["request_id"] = f"sim-{self._new_id()[:12]}"
+        at = index
+        if scenario == "retry_then_fix":
+            # The user runs the same broken query again before fixing it (3-event session).
+            retry = self._make_event(user, session, row, row["bad_sql"])
+            at += rng.randint(3, 20)
+            heapq.heappush(pending, (at, next(counter), retry))
+        if scenario in ("error_then_fix", "retry_then_fix"):
             follow_up = self._make_event(user, session, row, row["fixed_sql"])
-            heapq.heappush(pending, (index + rng.randint(5, 50), next(counter), follow_up))
+            at += rng.randint(5, 50)
+            heapq.heappush(pending, (at, next(counter), follow_up))
+            if rng.random() < self.feedback_rate:
+                feedback = {
+                    "event_id": self._new_id(), "user_id": user, "session_id": session,
+                    "timestamp": "", "database": row["schema"], "sql_text": row["fixed_sql"],
+                    "event_type": "feedback", "source": "simulator",
+                    "request_id": first["request_id"],
+                    "approved": rng.random() < 0.8,
+                    "corrected_sql": row["fixed_sql"],
+                }
+                heapq.heappush(pending, (at + rng.randint(1, 5), next(counter), feedback))
         return first
 
     def _corrupt(self, event):

@@ -75,17 +75,55 @@ class StreamTests(unittest.TestCase):
         for event in late:
             self.assertLess(datetime.fromisoformat(event["timestamp"]), START + timedelta(seconds=10))
 
-    def test_error_sessions_send_the_bad_query_before_the_fix(self):
-        sim = EventSimulator(ROWS, bad_rate=0, dup_rate=0, late_rate=0, seed=6, start=START)
+    def _query_sessions(self, seed=6, n=2000, **kw):
+        sim = EventSimulator(ROWS, bad_rate=0, dup_rate=0, late_rate=0, seed=seed, start=START, **kw)
         sessions = {}
-        for line, _ in take(sim, 2000):
+        for line, _ in take(sim, n):
             event = json.loads(line)
+            if event["event_type"] == "feedback":
+                continue
             sessions.setdefault(event["session_id"], []).append(event["sql_text"])
-        pairs = [s for s in sessions.values() if len(s) == 2]
-        self.assertTrue(pairs)
-        for first, second in pairs:
-            self.assertTrue(first.startswith("SELEC "))
-            self.assertTrue(second.startswith("SELECT "))
+        return sessions
+
+    def test_error_sessions_send_the_bad_query_before_the_fix(self):
+        # error_then_fix: bad, fix. retry_then_fix: bad, bad (same query again), fix.
+        # Sessions near the end of the window may be cut short, so only the order is checked.
+        sessions = [s for s in self._query_sessions().values() if len(s) >= 2]
+        self.assertTrue(sessions)
+        fixed = 0
+        for queries in sessions:
+            self.assertTrue(queries[0].startswith("SELEC "), queries)
+            fix_seen = False
+            for q in queries[1:]:
+                if q.startswith("SELECT "):
+                    fix_seen = True
+                else:
+                    self.assertFalse(fix_seen, f"bad query after the fix: {queries}")
+                    self.assertEqual(q, queries[0], "a retry repeats the same bad query")
+            fixed += fix_seen
+        self.assertGreater(fixed, 0)
+
+    def test_retry_sessions_repeat_the_bad_query_then_fix_it(self):
+        sessions = self._query_sessions(n=4000)
+        retries = [s for s in sessions.values()
+                   if len(s) == 3 and s[0] == s[1] and s[2].startswith("SELECT ")]
+        self.assertTrue(retries, "no complete retry_then_fix session in 4000 events")
+
+    def test_feedback_refers_to_the_analysed_failed_query(self):
+        sim = EventSimulator(ROWS, bad_rate=0, dup_rate=0, late_rate=0, seed=6, start=START,
+                             feedback_rate=1.0)
+        events = [json.loads(line) for line, _ in take(sim, 2000)]
+        request_ids = {e["request_id"] for e in events
+                       if e["event_type"] != "feedback" and e.get("request_id")}
+        feedback = [e for e in events if e["event_type"] == "feedback"]
+        self.assertTrue(feedback)
+        for e in feedback:
+            self.assertIn(e["request_id"], request_ids)
+            self.assertIsInstance(e["approved"], bool)
+
+    def test_feedback_rate_is_validated(self):
+        with self.assertRaises(ValueError):
+            EventSimulator(ROWS, feedback_rate=1.5)
 
     def test_same_seed_gives_the_same_stream(self):
         a = take(EventSimulator(ROWS, seed=9, start=START), 200)
