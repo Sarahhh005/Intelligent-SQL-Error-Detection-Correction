@@ -58,7 +58,8 @@ class NoMessageLossTest(unittest.TestCase):
     def _start_validator(self, *extra):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "KAFKA_BOOTSTRAP_SERVERS": BOOTSTRAP,
                "TOPIC_RAW": self.topics["raw"], "TOPIC_VALID": self.topics["valid"],
-               "TOPIC_DLQ": self.topics["dlq"], "VALIDATOR_GROUP": self.group}
+               "TOPIC_DLQ": self.topics["dlq"], "TOPIC_FEEDBACK": "",
+               "VALIDATOR_GROUP": self.group}
         return subprocess.Popen([sys.executable, "-m", "sql_agent.events.validator", "--no-metrics", *extra],
                                 env=env, cwd=ROOT)
 

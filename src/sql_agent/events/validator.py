@@ -46,7 +46,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     metrics = None if args.no_metrics else Metrics.start(settings.METRICS_PORT)
-    topics = [settings.TOPIC_RAW, settings.TOPIC_FEEDBACK]
+    topics = [t for t in (settings.TOPIC_RAW, settings.TOPIC_FEEDBACK) if t]
     validator = Validator(topics, settings.VALIDATOR_GROUP, EventProducer(), metrics=metrics)
     print(f"validator: {' + '.join(topics)} -> {settings.TOPIC_VALID} | {settings.TOPIC_DLQ}",
           flush=True)
