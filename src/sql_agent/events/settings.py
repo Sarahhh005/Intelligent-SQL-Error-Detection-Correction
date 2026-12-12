@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 SCHEMA_PATH = Path(os.getenv("EVENT_SCHEMA_PATH", ROOT / "schemas" / "query_event.schema.json"))
+FEEDBACK_SCHEMA_PATH = Path(os.getenv("FEEDBACK_SCHEMA_PATH", ROOT / "schemas" / "feedback_event.schema.json"))
+DLQ_SCHEMA_PATH = Path(os.getenv("DLQ_SCHEMA_PATH", ROOT / "schemas" / "dlq_record.schema.json"))
 TOPICS_FILE = Path(os.getenv("KAFKA_TOPICS_FILE", ROOT / "infra" / "kafka" / "topics.yaml"))
 
 TOPIC_RAW = os.getenv("TOPIC_RAW", "sql_queries")

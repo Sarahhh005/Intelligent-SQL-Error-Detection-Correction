@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.local/schemas/dlq_record.schema.json",
+  "title": "DeadLetterRecord",
+  "description": "One message on the dead_letter_queue topic, written by events/dlq.py. The original payload is kept as text, even when it is broken JSON, so it can be inspected and replayed with scripts/replay_dlq.py.",
+  "type": "object",
+  "required": ["original_payload", "reasons", "stage", "attempts", "failed_at"],
+  "properties": {
+    "original_payload": {"type": "string"},
+    "reasons": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+    "stage": {"type": "string", "enum": ["validation", "processing"]},
+    "source_topic": {"type": ["string", "null"]},
+    "source_partition": {"type": ["integer", "null"]},
+    "source_offset": {"type": ["integer", "null"]},
+    "attempts": {"type": "integer", "minimum": 1},
+    "failed_at": {"type": "string", "format": "date-time"}
+  },
+  "additionalProperties": false
+}

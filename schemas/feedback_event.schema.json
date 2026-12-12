@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.local/schemas/feedback_event.schema.json",
+  "title": "FeedbackEvent",
+  "description": "A user's decision about a correction, published to the feedback_events topic. A feedback event must also be a valid QueryEvent (query_event.schema.json); this schema adds the rules that only apply to feedback. The validator checks both, then forwards valid feedback to valid_events so Bronze, Silver and Gold see it with the queries.",
+  "type": "object",
+  "required": ["event_id", "user_id", "session_id", "timestamp", "event_type", "request_id", "approved"],
+  "properties": {
+    "event_type": {"const": "feedback"},
+    "request_id": {"type": "string", "minLength": 1, "description": "The request_id of the query_analyzed event this feedback is about."},
+    "approved": {"type": "boolean", "description": "true when the user approved the proposed correction, false when rejected."},
+    "corrected_sql": {"type": ["string", "null"], "maxLength": 10000}
+  }
+}

@@ -15,12 +15,20 @@ from jsonschema import Draft202012Validator
 from . import settings
 
 
-@lru_cache(maxsize=1)
-def _validator():
-    with open(settings.SCHEMA_PATH, encoding="utf-8") as f:
+@lru_cache(maxsize=4)
+def _load(path):
+    with open(path, encoding="utf-8") as f:
         schema = json.load(f)
     Draft202012Validator.check_schema(schema)
     return Draft202012Validator(schema)
+
+
+def _validator():
+    return _load(str(settings.SCHEMA_PATH))
+
+
+def _feedback_validator():
+    return _load(str(settings.FEEDBACK_SCHEMA_PATH))
 
 
 def _check_timestamp(value):
@@ -34,8 +42,13 @@ def _check_timestamp(value):
     return None
 
 
-def validate(raw):
-    """Returns (event_or_None, list_of_error_strings)."""
+def validate(raw, topic=None):
+    """Returns (event_or_None, list_of_error_strings).
+
+    Every event must match query_event.schema.json. Events from the feedback_events
+    topic (and any event with event_type "feedback") must also match
+    feedback_event.schema.json.
+    """
     if isinstance(raw, (bytes, bytearray)):
         try:
             raw = raw.decode("utf-8")
@@ -52,6 +65,11 @@ def validate(raw):
     for err in sorted(_validator().iter_errors(event), key=lambda e: list(e.path)):
         where = ".".join(str(p) for p in err.path) or "event"
         errors.append(f"{where}: {err.message}")
+
+    if topic == settings.TOPIC_FEEDBACK or event.get("event_type") == "feedback":
+        for err in sorted(_feedback_validator().iter_errors(event), key=lambda e: list(e.path)):
+            where = ".".join(str(p) for p in err.path) or "event"
+            errors.append(f"feedback.{where}: {err.message}")
 
     if isinstance(event.get("timestamp"), str):
         problem = _check_timestamp(event["timestamp"])

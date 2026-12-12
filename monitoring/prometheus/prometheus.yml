@@ -15,9 +15,21 @@ scrape_configs:
   - job_name: fastapi            # member 6
     metrics_path: /metrics
     static_configs:
-      - targets: ["host.docker.internal:8000"]
+      - targets: ["api:8000"]
 
   - job_name: spark-bronze       # member 3: ingestion throughput, quarantine, latency
     metrics_path: /metrics
     static_configs:
       - targets: ["spark-bronze:8002"]
+
+  # Batch jobs (Silver, sessions + mining, Gold) are not long-running, so they push their
+  # metrics to the Pushgateway (sql_agent.monitoring.push). honor_labels keeps the job's
+  # own "job" label instead of replacing it with "pushgateway".
+  - job_name: pushgateway
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway:9091"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

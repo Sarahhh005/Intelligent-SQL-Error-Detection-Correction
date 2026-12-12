@@ -1,0 +1,17 @@
+# Gold star schema in PostgreSQL, read by the business and my-mistakes dashboards. Owner: member 6.
+# Grafana connects as grafana_ro: SELECT only, read-only transactions, 10 s statement timeout
+# (created by infra/postgres/init/01_databases_and_roles.sh). It cannot change Gold.
+apiVersion: 1
+datasources:
+  - name: Gold PostgreSQL
+    uid: gold-postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: grafana_ro
+    jsonData:
+      database: $POSTGRES_DB
+      sslmode: disable
+      postgresVersion: 1600
+    secureJsonData:
+      password: $GRAFANA_RO_PASSWORD

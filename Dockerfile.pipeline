@@ -1,0 +1,50 @@
+# Image for the data pipeline: Airflow (scheduler / webserver / init) and the Spark jobs
+# (Bronze streaming, Silver, sessions + mining, Gold). One image, so Airflow tasks can run the
+# Spark jobs in local mode with exactly the same code and libraries as spark-bronze.
+#
+# Everything is installed at BUILD time: containers never run pip at start, and the Spark
+# jars (Delta, Kafka connector, S3A) are downloaded into the Ivy cache here, so jobs start
+# without internet access.
+FROM apache/airflow:2.10.5-python3.11
+
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openjdk-17-jre-headless procps curl \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+
+USER airflow
+# apache-airflow is pinned in the same command so pip never upgrades or downgrades it.
+RUN pip install --no-cache-dir \
+      "apache-airflow==2.10.5" \
+      "pyspark==3.5.1" \
+      "delta-spark==3.2.0" \
+      "psycopg2-binary>=2.9" \
+      "sqlglot>=25" \
+      "prometheus-client>=0.20" \
+      "python-dotenv>=1.0" \
+      "jsonschema>=4.21" \
+      "scikit-learn==1.10.0" \
+      "joblib>=1.4"
+
+# Pre-fetch the Spark packages the jobs ask for (same coordinates as
+# pipeline/bronze/spark_session.py and silver/clean_job.py) into /home/airflow/.ivy2.
+RUN python - <<'EOF'
+from pyspark.sql import SparkSession
+spark = (SparkSession.builder.master("local[1]").appName("warm-ivy-cache")
+         .config("spark.jars.packages", ",".join([
+             "io.delta:delta-spark_2.12:3.2.0",
+             "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1",
+             "org.apache.hadoop:hadoop-aws:3.3.4",
+         ]))
+         .getOrCreate())
+print("spark", spark.version, "ivy cache ready")
+spark.stop()
+EOF
+
+ENV PROJECT_ROOT=/opt/project \
+    PYTHONPATH=/opt/project/src \
+    PIPELINE_PYTHON=python \
+    SILVER_PYTHON=python \
+    PYTHONUNBUFFERED=1
+WORKDIR /opt/project

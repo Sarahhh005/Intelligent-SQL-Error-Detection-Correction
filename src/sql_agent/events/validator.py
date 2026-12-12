@@ -1,4 +1,4 @@
-"""Validator service: sql_queries -> (valid_events | dead_letter_queue).
+"""Validator service: sql_queries + feedback_events -> (valid_events | dead_letter_queue).
 
 Owner: member 2
 
@@ -22,7 +22,7 @@ from .validation import validate
 
 class Validator(BaseConsumer):
     def handle(self, msg):
-        event, errors = validate(msg.value())
+        event, errors = validate(msg.value(), topic=msg.topic())
         if errors:
             self.to_dlq(msg, errors, "validation")
             if self.metrics:
@@ -46,9 +46,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     metrics = None if args.no_metrics else Metrics.start(settings.METRICS_PORT)
-    validator = Validator([settings.TOPIC_RAW], settings.VALIDATOR_GROUP, EventProducer(),
-                          metrics=metrics)
-    print(f"validator: {settings.TOPIC_RAW} -> {settings.TOPIC_VALID} | {settings.TOPIC_DLQ}",
+    topics = [settings.TOPIC_RAW, settings.TOPIC_FEEDBACK]
+    validator = Validator(topics, settings.VALIDATOR_GROUP, EventProducer(), metrics=metrics)
+    print(f"validator: {' + '.join(topics)} -> {settings.TOPIC_VALID} | {settings.TOPIC_DLQ}",
           flush=True)
     validator.run(max_idle_s=args.max_idle, max_messages=args.max_messages)
     print(f"validator stopped, processed={validator.processed}", flush=True)
